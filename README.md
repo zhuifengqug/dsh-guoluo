@@ -102,6 +102,7 @@ DSH 0.2.2-rc.5 的本地应用资产档案插件。把静态素材整理成可�
 - **「复刻工坊」预设**：安装后重启 DSH，在模式下拉里会多一项「复刻工坊」。选它之后说一句「逆向复刻这个应用：<素材根内的路径>」，它就按 `probe → target_add → run` 跑完盘点与复刻包，再 `report` 写逆向报告、`questions` 把该你拍板的事一次列清；你答完用 `answer` 落盘。预设只改人设与工具集（不含 plan mode），`guoluo_*` 工具本身由本 bundle 在宿主平面注册，预设会话照常可见。
 - **集中提问与逆向报告**：`guoluo_questions` 只问证据决定不了的事——技术栈、缺口文件怎么处置、令牌冲突以哪份为准、素材是否原样沿用、原生部分是否进首版、工程叫什么名字。每条都带推断依据、建议答案与可选值，能由证据自己定的不进清单。答案落在档案根的 `questions.json`，同一批次重新生成会沿用，换批次不沿用。`guoluo_report` 把这些事实写成档案根的 `report.md`：八节，证据、推断与缺口分开写，并明写目标程序没有运行。
 - **人工验收拍板**：候选工程放回素材根并用 `guoluo_check` 传 `candidate.directory` 后，`guoluo_verdict` 或工作台的「接受 / 退回」按钮把当前批次的候选核对写成档案根 `verdict.json`。只认当前 `runId` 的带候选核对；无候选的内部检查会跳过，跨批次不会套用。`accepted` 可以带缺口，但每条会进 `unmet`；`rejected` 必须写原因，文件保留当前结论和最近 20 条历史。
+- **设置页**：安装后重启 DSH，「设置」里会多出一页「蜾蠃」——素材根、档案根、REA 启动器、Chromium、REA 超时五个格子就是插件 Config 的叶子。页面走 `GET`/`POST /api/guoluo/settings`，保存后插件就地重建服务、下一次工具调用即用新值，不用重启；只收绝对路径，超时限制在 10000–1800000 毫秒，校验不过的请求一个字段都不会写进去。
 
 ## 当前不做
 
@@ -123,11 +124,13 @@ DSH 0.2.2-rc.5 的本地应用资产档案插件。把静态素材整理成可�
 | 1.3.0 | P3 生成适配器：第 19 个 `guoluo_build` 工具与 `lib/build/` 注册表（首版 `static-html`），页面按证据结构重排、素材按原路径落位、令牌自成 `styles/project.css`、脚本不搬；落 `build/<批次>/` 并做结构自证；smoke 把生成工程复制回素材根用 `guoluo_check` 核出 `complete` |
 | 1.4.0 | P4 拍板：第 20 个 `guoluo_verdict` 工具、`POST /api/guoluo/verdict` 与工作台「接受 / 退回」按钮走同一条服务方法，结论落档案根 `verdict.json`（当前结论 + 最近 20 条历史）；只认本批次上带 `candidate.directory` 的核对，接受缺口候选会把缺口逐条记进 `unmet`；进度多一个 `accepted` |
 
-1.4.0 之后仍然不做的事写在「当前不做」里：不写素材根、不执行素材脚本、不重建脚本行为；框架工程（React/Vite 等）的适配器还没写；不接 craft-anything 执行后端与小说流程、不解析 Dart AOT/Flutter 快照、不做 DOM 快照与样式布局换算、不反编译、不自动发 npm 包。
+| 1.5.0 | 设置页：`client.js` 补注册 `settings.section`（此前只有主区与侧栏，所以「设置」里找不到蜾蠃）、新增 `GET`/`POST /api/guoluo/settings` 与五个字段的表单页；保存后原地重建 `projectService`/`workbench`，工具与面板立刻用新值；路径只收绝对路径、超时 10000–1800000 ms，校验失败一个字段都不写 |
+
+1.5.0 之后仍然不做的事写在「当前不做」里：不写素材根、不执行素材脚本、不重建脚本行为；框架工程（React/Vite 等）的适配器还没写；不接 craft-anything 执行后端与小说流程、不解析 Dart AOT/Flutter 快照、不做 DOM 快照与样式布局换算、不反编译、不自动发 npm 包。
 
 ## 工作台入口
 
-完成安装后重启 DSH，侧栏会出现「复刻工作台」；点开后先看档案列表，再点档案看最近批次、产物数量与分页证据。面板只读 `/api/guoluo`，所以命令行和面板不会各自维护一套状态。没有目录时先在蜾蠃设置里填 `sourceRoot`（素材根）、`archiveRoot`（档案根，必须与素材根互不包含）、`reaPath`、`chromiumPath` 和 `reaTimeoutMs`。
+完成安装后重启 DSH，侧栏会出现「复刻工作台」；点开后先看档案列表，再点档案看最近批次、产物数量与分页证据。面板只读 `/api/guoluo`，所以命令行和面板不会各自维护一套状态。没有目录时先打开「设置 → 蜾蠃」填 `sourceRoot`（素材根）、`archiveRoot`（档案根，必须与素材根互不包含）、`reaPath`、`chromiumPath` 和 `reaTimeoutMs`；这一页就是插件 Config，存完即生效。
 
 最快的路是换成「复刻工坊」预设，然后说一句：
 

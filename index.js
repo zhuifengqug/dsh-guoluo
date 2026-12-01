@@ -84,14 +84,77 @@ function readJsonBody(req, limit) {
   });
 }
 
-async function handleWorkbenchRequest({ req, res, workbench, ctx }) {
+// 设置页读写的就是宿主 settings 服务里 ns='guoluo' 那一条 —— 与工具、与本插件的 Config 同一份值。
+// 字段清单写在这里而不是从 schema 反射：面板要的是能看的标签与提示，schema 里只有机器名。
+const settingsFields = [
+  { key: 'sourceRoot', kind: 'text', label: '素材根', hint: '待拆解的本地素材目录（绝对路径）' },
+  { key: 'archiveRoot', kind: 'text', label: '档案根', hint: '蜾蠃自己的输出目录（绝对路径，不能与素材根互相包含）' },
+  { key: 'reaPath', kind: 'text', label: 'REA 启动器', hint: 'rea.cmd / rea 的绝对路径；留空则从 PATH 查找' },
+  { key: 'chromiumPath', kind: 'text', label: 'Chromium', hint: '视觉核对用；留空使用已安装的 Chrome' },
+  { key: 'reaTimeoutMs', kind: 'number', label: 'REA 超时（毫秒）', hint: '10000–1800000，默认 180000' },
+];
+
+function settingsService(ctx) {
+  const service = typeof ctx.get === 'function' ? ctx.get('settings') : undefined;
+  return service && typeof service.describe === 'function' ? service : null;
+}
+
+function settingsView(service) {
+  const rows = service.describe({});
+  const row = Array.isArray(rows) ? rows.find(entry => entry.ns === name) : undefined;
+  if (!row) {
+    return { ok: false, text: '宿主没把这个插件的配置暴露成表单项：确认插件是以 bundle 装进 profile 的，再重启一次 DSH。' };
+  }
+  const value = row.value ?? {};
+  return {
+    ok: true, ns: row.ns, revision: row.revision, applies: row.applies,
+    value, user: row.user ?? {},
+    fields: settingsFields.map(field => ({ ...field, value: value[field.key] ?? '' })),
+  };
+}
+
+function settingsPatch(body) {
+  const patch = body && typeof body.patch === 'object' && body.patch !== null ? body.patch : null;
+  if (!patch || Object.keys(patch).length === 0) {
+    throw Object.assign(new Error('没有要改的字段。'), { kind: 'invalid-input', status: 400 });
+  }
+  const next = {};
+  for (const [key, raw] of Object.entries(patch)) {
+    const field = settingsFields.find(item => item.key === key);
+    if (!field) throw Object.assign(new Error(`不认识的字段：${key}。`), { kind: 'invalid-input', status: 400 });
+    if (field.kind === 'number') {
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < 10000 || value > 1800000) {
+        throw Object.assign(new Error('REA 超时要落在 10000–1800000 毫秒之间。'), { kind: 'invalid-input', status: 400 });
+      }
+      next[key] = Math.round(value);
+    } else {
+      const value = String(raw ?? '').trim();
+      // 相对路径会按宿主进程的 cwd 解析，同样的配置换台机器就跑偏，所以只收绝对路径。
+      if (value !== '' && !/^(?:[A-Za-z]:[\\/]|[/\\])/u.test(value)) {
+        throw Object.assign(new Error(`${field.label}要填绝对路径。`), { kind: 'invalid-input', status: 400 });
+      }
+      next[key] = value;
+    }
+  }
+  return next;
+}
+
+async function handleWorkbenchRequest({ req, res, workbench, ctx, reload }) {
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   const url = new URL(req.url ?? '/', 'http://localhost');
   const tail = url.pathname.replace(/^\/api\/guoluo/u, '').replace(/\/+$/u, '');
-  const verb = tail === '/verdict' ? 'POST' : 'GET';
-  if (method !== verb) {
-    sendJson(res, 405, { ok: false, text: `这个接口只接受 ${verb}。` }, { allow: verb === 'POST' ? 'POST' : 'GET, HEAD' });
-    return;
+  if (tail === '/settings') {
+    if (method !== 'GET' && method !== 'POST') {
+      sendJson(res, 405, { ok: false, text: '这个接口接受 GET 与 POST。' }, { allow: 'GET, POST, HEAD' });
+      return;
+    }
+  } else {
+    const verb = tail === '/verdict' ? 'POST' : 'GET';
+    if (method !== verb) {
+      sendJson(res, 405, { ok: false, text: `这个接口只接受 ${verb}。` }, { allow: verb === 'POST' ? 'POST' : 'GET, HEAD' });
+      return;
+    }
   }
   if (!isSameOrigin(req)) { sendJson(res, 403, { ok: false, text: '不允许的来路。' }); return; }
   try {
@@ -103,9 +166,27 @@ async function handleWorkbenchRequest({ req, res, workbench, ctx }) {
     if (!tail) {
       sendJson(res, 200, {
         ok: true, service: 'guoluo', version: pluginVersion,
-        endpoints: ['overview', 'project?id=', 'evidence?id=&runId=&kind=&offset=&limit=', 'verdict（POST：id, decision, note?）'],
-        note: '只读投影：列表与证据与 guoluo_* 工具同源；唯一的写入口是 POST /verdict，与 guoluo_verdict 同一条服务方法。',
+        endpoints: ['overview', 'project?id=', 'evidence?id=&runId=&kind=&offset=&limit=', 'settings（GET 读 / POST 写：patch, revision）', 'verdict（POST：id, decision, note?）'],
+        note: '只读投影：列表与证据与 guoluo_* 工具同源；写入口只有 POST /settings（改插件 Config）与 POST /verdict（与 guoluo_verdict 同一条服务方法）。',
       });
+      return;
+    }
+    if (tail === '/settings') {
+      const service = settingsService(ctx);
+      if (!service) { sendJson(res, 501, { ok: false, text: '这个宿主没有 settings 服务：工具照常能用，但没有地方存设置。' }); return; }
+      if (method === 'GET') { sendJson(res, 200, settingsView(service)); return; }
+      const body = await readJsonBody(req, verdictBodyLimit);
+      const patch = settingsPatch(body);
+      try {
+        await service.update(name, patch, body?.revision);
+      } catch (error) {
+        sendJson(res, 409, { ok: false, text: `没存上：${String(error?.message ?? error).slice(0, 500)}。重读一次再存。` });
+        return;
+      }
+      const view = settingsView(service);
+      // 值已经落进 profile 了，重建服务只是让工具立刻用上新路径；重建失败不该把存好的值说成没存上。
+      try { reload?.(view.value ?? {}); } catch { /* 下次重启一样会读到新值 */ }
+      sendJson(res, 200, { ...view, saved: Object.keys(patch) });
       return;
     }
     if (tail === '/verdict') {
@@ -131,7 +212,7 @@ async function handleWorkbenchRequest({ req, res, workbench, ctx }) {
       }));
       return;
     }
-    sendJson(res, 404, { ok: false, text: '没有这个接口。可用的有 overview、project、evidence、verdict。' });
+    sendJson(res, 404, { ok: false, text: '没有这个接口。可用的有 overview、project、evidence、settings、verdict。' });
   } catch (error) {
     const status = error?.kind === 'invalid-input' ? (error.status ?? 400) : 500;
     sendJson(res, status, { ok: false, text: String(error?.message ?? error).slice(0, 2000) });
@@ -139,8 +220,14 @@ async function handleWorkbenchRequest({ req, res, workbench, ctx }) {
 }
 
 export function apply(ctx, config = {}) {
-  const projects = projectService(config);
-  const workbench = createWorkbench({ projects, version: pluginVersion });
+  // 设置页与工具必须看到同一份值：改完设置就地把服务重建一次，
+  // 否则面板显示新路径、工具还拿着旧的那份，比没有设置页更坏。
+  let projects = projectService(config);
+  let workbench = createWorkbench({ projects, version: pluginVersion });
+  const reload = (next) => {
+    projects = projectService({ ...config, ...(next ?? {}) });
+    workbench = createWorkbench({ projects, version: pluginVersion });
+  };
   const add = (suffix, description, properties, required, execute, timeoutMs = 10000) => {
     ctx.effect(() => ctx.tools.register({
       name: `guoluo_${suffix}`, description,
@@ -223,7 +310,7 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => webServer.register({
       kind: 'prefix',
       path: '/api/guoluo',
-      handler: (req, res) => handleWorkbenchRequest({ req, res, workbench, ctx }),
+      handler: (req, res) => handleWorkbenchRequest({ req, res, workbench, ctx, reload }),
     }), 'guoluo: workbench');
   }
   const skill = readFileSync(new URL('./skills/guoluo-rebuild/SKILL.md', import.meta.url), 'utf8');

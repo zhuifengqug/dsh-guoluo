@@ -261,6 +261,29 @@ try {
   const afterVerdict = await (await fetch(`${origin}/api/guoluo/project?id=${siteId}`)).json();
   assert.equal(afterVerdict.project.verdict.decision, 'rejected');
   assert.equal(afterVerdict.project.stage, 'checked');
+  // 设置页：GET 读五个字段，POST 改一个真值（隔离 profile，改完读回），非法值 400。
+  const settingsRes = await fetch(`${origin}/api/guoluo/settings`);
+  assert.equal(settingsRes.status, 200);
+  const settingsBody = await settingsRes.json();
+  assert.equal(settingsBody.ok, true);
+  assert.equal(settingsBody.ns, 'guoluo');
+  assert.deepEqual(settingsBody.fields.map(field => field.key), ['sourceRoot', 'archiveRoot', 'reaPath', 'chromiumPath', 'reaTimeoutMs']);
+  const patchedSettings = await fetch(`${origin}/api/guoluo/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ patch: { reaTimeoutMs: settingsBody.value.reaTimeoutMs }, revision: settingsBody.revision }),
+  });
+  assert.equal(patchedSettings.status, 200);
+  const patchedBody = await patchedSettings.json();
+  assert.deepEqual(patchedBody.saved, ['reaTimeoutMs']);
+  assert.ok(patchedBody.revision >= settingsBody.revision);
+  const badSettings = await fetch(`${origin}/api/guoluo/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ patch: { sourceRoot: 'relative/path' } }),
+  });
+  assert.equal(badSettings.status, 400);
+  assert.match((await badSettings.json()).text, /绝对路径/u);
   await copyFile(new URL('./fixtures/godot-4.7.2-empty.pck', import.meta.url), join(sourceRoot, 'sample.pck'));
   const { id: pckId } = await call('target_add', { kind: 'local', location: 'sample.pck' });
   const pck = await call('dissect', { id: pckId });
@@ -464,7 +487,7 @@ try {
     }
     return { status: measured.visual.status, routes: measured.visual.routeCount, scores: summary.routes.map(route => route.score) };
   })() : null;
-  console.log(JSON.stringify({ result: 'passed', version: probe.pluginVersion, visual, tools: 20, preset: presetRow.id, workbench: { status: wbOverview.status, stage: wbProject.project.stage, route: overviewBody.service }, skill: skill.name, command: command.name, liveSettings: true, rea: probe.rea, linkedRea: siteRun.rea.binding.status, derived: { spec: spec.obligations, brief: brief.bytes > 0, tokens: tokens.total, exported: exported.count, mock: mocked.routes, check: checked.verdict, candidate: covered.candidate.verdict, scaffold: scaffolded.counts.copied, structure: closed.candidate.structure.comparedPages, report: closed.candidate.report ? 1 : 0, run: packed.steps.length, build: built.counts.pages, verdict: verdictBody.history }, pck: pck.pck.counts.entries, unity: unityDetails.rows[0].blocksInfo.compression, unityV9, il2cpp: il2cppRow.counts.types }));
+  console.log(JSON.stringify({ result: 'passed', version: probe.pluginVersion, visual, tools: 20, preset: presetRow.id, workbench: { status: wbOverview.status, stage: wbProject.project.stage, route: overviewBody.service }, skill: skill.name, command: command.name, liveSettings: true, rea: probe.rea, linkedRea: siteRun.rea.binding.status, derived: { spec: spec.obligations, brief: brief.bytes > 0, tokens: tokens.total, exported: exported.count, mock: mocked.routes, check: checked.verdict, candidate: covered.candidate.verdict, scaffold: scaffolded.counts.copied, structure: closed.candidate.structure.comparedPages, report: closed.candidate.report ? 1 : 0, run: packed.steps.length, build: built.counts.pages, verdict: verdictBody.history, settings: patchedBody.revision }, pck: pck.pck.counts.entries, unity: unityDetails.rows[0].blocksInfo.compression, unityV9, il2cpp: il2cppRow.counts.types }));
 } finally {
   await ctx?.fiber.dispose();
   await rm(root, { recursive: true, force: true });

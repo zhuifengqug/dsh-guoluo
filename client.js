@@ -4,9 +4,10 @@
  * 不是 ESM：DSH 的 client bundle 是自注册脚本，模块图由宿主的 __ModuleLoader__ 管。
  *   window.__ModuleLoader__.load({ id: '<包名>', factory: (require) => ({ inject, apply }) })
  *
- * 注册两处，缺一处就没有入口：
+ * 注册三处，缺一处就没有入口：
  *   · sidebar.panellist（id guoluo）—— 侧栏那个按钮
  *   · main（keyed guoluo）        —— 主区整页，key 与侧栏 id 对齐
+ *   · settings.section（id guoluo）—— 设置页里的一页（配置五个格子）
  *
  * 数据全走 GET /api/guoluo/*，与 guoluo_workbench 工具同一份只读投影。
  * 这里不写档案、不碰素材根、不执行素材脚本：面板只显示已经落盘的证据。
@@ -352,6 +353,72 @@ window.__ModuleLoader__.load({
           '只读投影：数据与 guoluo_* 工具同源。工作台不写档案、不执行素材脚本。'));
     }
 
+    // 设置页里的一页：这里的五个格子就是插件 Config 的叶子，
+    // 与 guoluo_* 工具、与工作台读的是同一份值 —— 存下去就生效，不用重启。
+    function SettingsSection() {
+      const [state, setState] = useState(null);
+      const [draft, setDraft] = useState({});
+      const [msg, setMsg] = useState('');
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+
+      const load = useCallback(async () => {
+        setError('');
+        try { setState(await jget('/settings')); setDraft({}); }
+        catch (e) { setError(String(e?.message ?? e)); setState(null); }
+      }, []);
+      useEffect(() => { load(); }, [load]);
+
+      const valueOf = (key) => (key in draft ? draft[key] : (state?.value?.[key] ?? ''));
+      const set = (key, value) => { setDraft((cur) => ({ ...cur, [key]: value })); setMsg(''); };
+
+      const save = async () => {
+        if (Object.keys(draft).length === 0) { setMsg('没有改动。'); return; }
+        setBusy(true); setMsg(''); setError('');
+        try {
+          const next = await jpost('/settings', { patch: draft, revision: state?.revision });
+          setState((cur) => ({ ...cur, ...next }));
+          setDraft({});
+          setMsg(`存好了，已经生效：${(next.saved ?? []).join('、') || '无'}。`);
+        } catch (e) { setMsg(`没存上：${String(e?.message ?? e)}`); }
+        finally { setBusy(false); }
+      };
+
+      if (error) return h('div', { 'data-gl-shell': '' }, h(StyleTag, null),
+        h('div', { 'data-gl-error': '' }, `读设置出错：${error}`));
+      if (!state) return h('div', { 'data-gl-shell': '' }, h(StyleTag, null),
+        h('div', { 'data-gl-empty': '' }, '正在读设置…'));
+      if (!state.ok) return h('div', { 'data-gl-shell': '' }, h(StyleTag, null),
+        h('div', { 'data-gl-note': '' }, state.text ?? '读不到这一页。'));
+
+      return h('div', { 'data-gl-shell': '' },
+        h(StyleTag, null),
+        h('div', { 'data-gl-head': '' },
+          h('span', { 'data-gl-title': '' }, '蜾蠃 · 复刻工作台'),
+          h('span', { 'data-gl-sub': '' }, `配置修订 ${state.revision ?? 0}`),
+          h('span', { 'data-gl-spacer': '' }),
+          h('button', { type: 'button', 'data-gl-btn': '', onClick: load, disabled: busy }, '重读'),
+          h('button', { type: 'button', 'data-gl-btn': '', 'data-on': '', onClick: save, disabled: busy }, busy ? '存…' : '保存')),
+        h('dl', { 'data-gl-kv': '' },
+          (state.fields ?? []).map((field) => h(React.Fragment, { key: field.key },
+            h('dt', null, h('label', { htmlFor: `gl-set-${field.key}` }, field.label)),
+            h('dd', null,
+              h('input', {
+                id: `gl-set-${field.key}`,
+                'data-gl-input': '',
+                type: field.kind === 'number' ? 'number' : 'text',
+                value: valueOf(field.key),
+                placeholder: field.hint ?? '',
+                onChange: (event) => set(field.key, event.target.value),
+              }),
+              h('div', { 'data-gl-sub': '' }, field.hint ?? ''))))),
+        msg ? h('div', { 'data-gl-note': '' }, msg) : null,
+        h('div', { 'data-gl-note': '' },
+          '素材根与档案根必须是两个互不包含的目录：蜾蠃只往档案根里写，素材根一个字节都不动。',
+          ' 工作台本体在侧栏「复刻工作台」，点开就是项目列表与证据页。'),
+      );
+    }
+
     // 侧栏图标：描边 currentColor，跟宿主那几个图标同一套语言。
     function SidebarEntry() {
       return h('span', { title: '复刻工作台', 'aria-label': '复刻工作台', role: 'img', 'data-gl-icon': '' },
@@ -381,6 +448,10 @@ window.__ModuleLoader__.load({
           } catch { /* 这个宿主没有这个槽位：少一处入口，不要把整页带崩 */ }
         };
         reg('main', () => slots.register({ name: 'main', key: 'guoluo', label: '复刻工作台' }, WorkbenchPanel));
+        // 设置页那一页：少了这一条，插件装上了也在设置里找不到 —— 这正是之前「没入口」的一半原因。
+        reg('settings.section', () => slots.register({
+          name: 'settings.section', id: 'guoluo', order: 70, label: '蜾蠃',
+        }, SettingsSection));
         reg('sidebar.panellist', () => slots.register({
           name: 'sidebar.panellist', id: 'guoluo', order: 90, label: '复刻工作台',
         }, SidebarEntry));

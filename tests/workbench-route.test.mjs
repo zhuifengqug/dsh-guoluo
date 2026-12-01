@@ -8,7 +8,7 @@ import { apply } from '../index.js';
 
 // 假的宿主上下文：只实现本项目真正用到的几个面（工具注册、槽位以外什么也不做）。
 // 这样测的是 index.js 里那条真实路由与真实工具，不是另写一份桩。
-function fakeHost() {
+function fakeHost(options = {}) {
   const tools = new Map();
   const routes = [];
   const disposers = [];
@@ -21,20 +21,42 @@ function fakeHost() {
       if (key === 'webServer') {
         return { getOrigin: () => 'http://127.0.0.1:1', register: (route) => { routes.push(route); return () => {}; } };
       }
+      if (key === 'settings') return options.settings;
       return undefined;
     },
   };
   return { ctx, tools, routes };
 }
 
-async function scratch() {
+// 假 settings 服务：只实现 describe/update 两个真会被路由调到的面。
+function fakeSettings() {
+  const state = {
+    value: { sourceRoot: 'D:\\素材', archiveRoot: 'D:\\档案', reaPath: '', chromiumPath: '', reaTimeoutMs: 180000 },
+    revision: 3,
+  };
+  const updates = [];
+  return {
+    state, updates,
+    describe: () => [{
+      ns: 'guoluo', autoGenerate: true, revision: state.revision, applies: 'next-run',
+      value: { ...state.value }, user: {}, schema: {},
+    }],
+    update: async (ns, patch, revision) => {
+      updates.push({ ns, patch, revision });
+      Object.assign(state.value, patch);
+      state.revision += 1;
+    },
+  };
+}
+
+async function scratch(options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'guoluo-route-'));
   const source = join(dir, 'source');
   const archive = join(dir, 'archive');
   for (const path of [join(source, 'site'), archive]) await mkdir(path, { recursive: true });
   await writeFile(join(source, 'site', 'index.html'), '<h1 id="hero">蜾蠃</h1>');
   await writeFile(join(source, 'site', 'app.css'), ':root{--accent:#112233}');
-  const host = fakeHost();
+  const host = fakeHost(options);
   apply(host.ctx, { sourceRoot: source, archiveRoot: archive });
   return { dir, host, source, archive };
 }
@@ -72,9 +94,10 @@ test('工作台接口：只读索引页说清有哪些端点', async () => {
     assert.equal(res.status, 200);
     assert.equal(res.json.ok, true);
     assert.equal(res.json.service, 'guoluo');
-    assert.deepEqual(res.json.endpoints, ['overview', 'project?id=', 'evidence?id=&runId=&kind=&offset=&limit=', 'verdict（POST：id, decision, note?）']);
+    assert.deepEqual(res.json.endpoints, ['overview', 'project?id=', 'evidence?id=&runId=&kind=&offset=&limit=', 'settings（GET 读 / POST 写：patch, revision）', 'verdict（POST：id, decision, note?）']);
     assert.match(res.json.note, /只读投影/u);
     assert.match(res.json.note, /POST \/verdict/u);
+    assert.match(res.json.note, /POST \/settings/u);
     assert.equal(res.headers['cache-control'], 'no-store');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -195,4 +218,68 @@ test('工作台接口：POST /verdict 的入参错误分成 415、400，GET 给 
   const noId = await call(route, '/api/guoluo/verdict', { method: 'POST', body: JSON.stringify({ decision: 'accepted' }) });
   assert.equal(noId.status, 400);
   assert.match(noId.json.text, /请给出档案 ID/u);
+});
+// 设置页这一条链：读 -> 写 -> 校验。三个用例分别盯「宿主没这个服务」「读到的字段」「写下去的值与守卫」。
+test('工作台接口：宿主没有 settings 服务时 GET /settings 明说不存设置', async () => {
+  const { dir, host } = await scratch();
+  try {
+    const res = await call(host.routes[0], '/api/guoluo/settings');
+    assert.equal(res.status, 501);
+    assert.match(res.json.text, /没有 settings 服务/u);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('工作台接口：GET /settings 给五个字段与修订号', async () => {
+  const settings = fakeSettings();
+  const { dir, host } = await scratch({ settings });
+  try {
+    const res = await call(host.routes[0], '/api/guoluo/settings');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.ok, true);
+    assert.equal(res.json.ns, 'guoluo');
+    assert.equal(res.json.revision, 3);
+    assert.equal(res.json.fields.length, 5);
+    assert.equal(res.json.fields[0].key, 'sourceRoot');
+    assert.equal(res.json.fields[0].value, 'D:\\素材');
+    assert.equal(res.json.fields[0].kind, 'text');
+    assert.equal(res.json.fields[4].kind, 'number');
+    assert.equal(res.json.fields[4].value, 180000);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('工作台接口：POST /settings 带 revision 写入，相对路径与越界超时 400 且不调 update', async () => {
+  const settings = fakeSettings();
+  const { dir, host } = await scratch({ settings });
+  const route = host.routes[0];
+  try {
+    const ok = await call(route, '/api/guoluo/settings', {
+      method: 'POST',
+      body: JSON.stringify({ patch: { sourceRoot: 'D:\\新素材', reaTimeoutMs: '300000' }, revision: 3 }),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json.saved, ['sourceRoot', 'reaTimeoutMs']);
+    assert.deepEqual(settings.updates[0], { ns: 'guoluo', patch: { sourceRoot: 'D:\\新素材', reaTimeoutMs: 300000 }, revision: 3 });
+    assert.equal(settings.state.value.reaTimeoutMs, 300000);
+
+    const rel = await call(route, '/api/guoluo/settings', { method: 'POST', body: JSON.stringify({ patch: { sourceRoot: '相对/路径' } }) });
+    assert.equal(rel.status, 400);
+    assert.match(rel.json.text, /绝对路径/u);
+
+    const bad = await call(route, '/api/guoluo/settings', { method: 'POST', body: JSON.stringify({ patch: { reaTimeoutMs: 5 } }) });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.text, /10000/u);
+
+    const unknown = await call(route, '/api/guoluo/settings', { method: 'POST', body: JSON.stringify({ patch: { nope: 1 } }) });
+    assert.equal(unknown.status, 400);
+    assert.match(unknown.json.text, /不认识的字段/u);
+
+    assert.equal(settings.updates.length, 1, '校验不过的一次都不该进服务');
+
+    const put = await call(route, '/api/guoluo/settings', { method: 'PUT' });
+    assert.equal(put.status, 405);
+    assert.match(put.headers.allow, /POST/u);
+
+    const wrongType = await call(route, '/api/guoluo/settings', { method: 'POST', body: '{}', contentType: 'text/plain' });
+    assert.equal(wrongType.status, 415);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

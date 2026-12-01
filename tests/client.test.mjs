@@ -61,7 +61,7 @@ function textOf(node, out = []) {
   return out;
 }
 
-test('client 半端：只从宿主取 react，注册 main 与侧栏两处入口', () => {
+test('client 半端：只从宿主取 react，注册 main、设置页与侧栏三处入口', () => {
   const { mod, api, caught } = load();
   assert.equal(mod.id, '@zhuifengqug/dsh-guoluo');
   // inject 是 vm 里那个 realm 的数组，展开到本 realm 再比，避免原型不同导致的假失败。
@@ -71,7 +71,7 @@ test('client 半端：只从宿主取 react，注册 main 与侧栏两处入口'
   api.apply({ get: (key) => (key === 'slots' ? target : undefined), slots: target, effect: () => {} });
 
   assert.deepEqual(caught, ['react']);
-  assert.deepEqual(target.injected, ['main', 'sidebar.panellist']);
+  assert.deepEqual(target.injected, ['main', 'settings.section', 'sidebar.panellist']);
 
   const main = byName(target, 'main');
   assert.equal(main.descriptor.key, 'guoluo');
@@ -131,7 +131,7 @@ test('client 半端：侧栏入口是一枚 svg 图标，带可读名字', () =>
   assert.equal(icon.children[0].props['aria-hidden'], 'true');
 });
 
-test('client 半端：effect 清理按逆序撤掉两处注册', () => {
+test('client 半端：effect 清理按逆序撤掉三处注册', () => {
   const { api } = load();
   const disposed = [];
   let counter = 0;
@@ -140,7 +140,51 @@ test('client 半端：effect 清理按逆序撤掉两处注册', () => {
   api.apply({ get: () => target, slots: target, effect: (fn) => { cleanup = fn(); } });
   assert.equal(typeof cleanup, 'function');
   cleanup();
-  assert.deepEqual(disposed, [2, 1]);
+  assert.deepEqual(disposed, [3, 2, 1]);
+});
+
+// 设置页缺这一条，插件装上了也「没有设置」——这条测试盯的就是那个洞。
+test('client 半端：设置页注册 settings.section，标签是蜾蠃', () => {
+  const { api } = load();
+  const target = slots();
+  api.apply({ get: () => target, slots: target, effect: () => {} });
+  const section = byName(target, 'settings.section');
+  assert.ok(section, '没有注册 settings.section，设置页里就不会有蜾蠃');
+  assert.equal(section.descriptor.id, 'guoluo');
+  assert.equal(section.descriptor.label, '蜾蠃');
+  assert.deepEqual(target.injected, ['main', 'settings.section', 'sidebar.panellist']);
+});
+
+test('client 半端：设置页把五个配置叶子都画出来，路径是可编辑输入框', () => {
+  const { api } = load(fakeReact([{
+    ok: true, ns: 'guoluo', revision: 2,
+    value: { sourceRoot: 'D:\\素材', archiveRoot: 'D:\\档案', reaPath: '', chromiumPath: '', reaTimeoutMs: 180000 },
+    fields: [
+      { key: 'sourceRoot', kind: 'text', label: '素材根', hint: '绝对路径' },
+      { key: 'archiveRoot', kind: 'text', label: '档案根', hint: '绝对路径' },
+      { key: 'reaPath', kind: 'text', label: 'REA 启动器', hint: '留空查 PATH' },
+      { key: 'chromiumPath', kind: 'text', label: 'Chromium', hint: '留空用 Chrome' },
+      { key: 'reaTimeoutMs', kind: 'number', label: 'REA 超时（毫秒）', hint: '10000–1800000' },
+    ],
+  }, {}]));
+  const target = slots();
+  api.apply({ get: () => target, slots: target, effect: () => {} });
+  const tree = byName(target, 'settings.section').component({});
+  const text = textOf(tree).join(' ');
+  assert.match(text, /素材根/u);
+  assert.match(text, /档案根/u);
+  assert.match(text, /REA 超时/u);
+  const inputs = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'input') inputs.push(node.props);
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(tree);
+  assert.equal(inputs.length, 5);
+  assert.equal(inputs[0].value, 'D:\\素材');
+  assert.equal(inputs[4].type, 'number');
+  assert.equal(inputs[4].value, 180000);
 });
 
 test('client 半端：拿不到 slots 就安静退出，不抛', () => {
