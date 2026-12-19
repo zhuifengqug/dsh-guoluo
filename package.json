@@ -1,6 +1,10 @@
 {
   "name": "@zhuifengqug/dsh-guoluo",
   "version": "1.5.1",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "description": "虫珀·蜾蠃：把应用的资产与可见行为整理成可追溯的项目档案",
   "license": "MIT",
   "author": "zhuifengqug",
